@@ -816,11 +816,12 @@ def _visual_rtl(text):
         # запасной вариант без python-bidi: меняем порядок символов, но числа и латиницу оставляем целыми
         import re
         tokens = re.findall(r"[0-9A-Za-z][0-9A-Za-z.,:%/\-]*|.", text, re.S)
-        return "".join(reversed(tokens))
+        return "".join(reversed(tokens)).translate(str.maketrans("()", ")("))  # скобки зеркалим
 
 
-def build_stock_pdf(rows, lang, show_buy=False):
-    """PDF: наименование, количество, цена продажи (и цена закупки для администраторов). Возвращает bytes."""
+def build_stock_pdf(rows, lang, show_buy=False, balances=None):
+    """PDF: сверху балансы (нал/Bybit, только для администраторов) и стоимость товара на складе,
+    ниже таблица остатков: наименование, количество, цена продажи (и закупки для администраторов)."""
     import io
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_LEFT, TA_RIGHT
@@ -837,7 +838,7 @@ def build_stock_pdf(rows, lang, show_buy=False):
     align = TA_LEFT if ru else TA_RIGHT
     size = 10
 
-    title = "Остатки товара" if ru else "מלאי מוצרים"
+    title = "Баланс и остатки" if ru else "יתרות ומלאי"
     headers = ["№", "Наименование", "Кол-во", "Цена продажи"] if ru else ["#", "שם מוצר", "כמות", "מחיר מכירה"]
     if show_buy:
         headers.append("Цена закупки" if ru else "מחיר קנייה")
@@ -898,9 +899,37 @@ def build_stock_pdf(rows, lang, show_buy=False):
                                 textColor=colors.HexColor("#555555"))
     sum_style = ParagraphStyle("s", fontName=font_bold, fontSize=11, leading=16, alignment=align)
 
-    summary = [fix(("Стоимость остатков по цене продажи: " if ru else "שווי המלאי במחיר מכירה: ") + money(sell_value))]
+    # верхний блок: балансы и стоимость товара на складе
+    info_rows = []
+    if balances is not None:
+        info_rows.append(("Баланс: наличные (касса)" if ru else "יתרה: מזומן (קופה)", money(balances["cash"])))
+        info_rows.append(("Баланс: Bybit" if ru else "יתרה: Bybit", money(balances["bybit"])))
+    info_rows.append(("Товар на складе (по цене продажи)" if ru else "מלאי במחיר מכירה", money(sell_value)))
     if show_buy:
-        summary.append(fix(("Стоимость остатков по цене закупки: " if ru else "שווי המלאי במחיר קנייה: ") + money(buy_value)))
+        info_rows.append(("Товар на складе (по цене закупки)" if ru else "מלאי במחיר קנייה", money(buy_value)))
+    info = [[fix(label), value] for label, value in info_rows]
+    info_widths = [125 * mm, 55 * mm]  # та же ширина, что у таблицы остатков (180 мм)
+    label_col, value_col = 0, 1
+    if not ru:
+        info = [list(reversed(r)) for r in info]
+        info_widths = list(reversed(info_widths))
+        label_col, value_col = 1, 0
+    info_table = Table(info, colWidths=info_widths)
+    info_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, -1), font_bold),
+        ("FONTSIZE", (0, 0), (-1, -1), 12),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#eef2f5")),
+        ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#2f4858")),
+        ("LINEBELOW", (0, 0), (-1, -2), 0.4, colors.HexColor("#b8c4cc")),
+        ("ALIGN", (label_col, 0), (label_col, -1), "LEFT" if ru else "RIGHT"),
+        ("ALIGN", (value_col, 0), (value_col, -1), "RIGHT" if ru else "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    section_style = ParagraphStyle("sec", fontName=font_bold, fontSize=14, leading=18, alignment=align)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm,
@@ -908,10 +937,13 @@ def build_stock_pdf(rows, lang, show_buy=False):
     doc.build([
         Paragraph(fix(title), title_style),
         Paragraph(datetime.now().strftime("%d.%m.%Y %H:%M"), date_style),
-        Spacer(1, 8 * mm),
-        table,
         Spacer(1, 6 * mm),
-    ] + [Paragraph(line, sum_style) for line in summary])
+        info_table,
+        Spacer(1, 9 * mm),
+        Paragraph(fix("Остатки товара" if ru else "מלאי מוצרים"), section_style),
+        Spacer(1, 3 * mm),
+        table,
+    ])
     return buf.getvalue()
 
 
@@ -930,8 +962,13 @@ async def stock_pdf(call: CallbackQuery):
         return
     await call.answer("⏳")
     try:
-        # цену закупки видят только администраторы
-        data = await asyncio.to_thread(build_stock_pdf, rows, lang, has_role(u, ADMINS))
+        # балансы и цену закупки видят только администраторы
+        is_admin = has_role(u, ADMINS)
+        balances = None
+        if is_admin:
+            cash, bybit = await asyncio.gather(account_balance("cash"), account_balance("bybit"))
+            balances = {"cash": cash, "bybit": bybit}
+        data = await asyncio.to_thread(build_stock_pdf, rows, lang, is_admin, balances)
     except Exception:
         logging.exception("PDF generation failed")
         await call.message.answer(
