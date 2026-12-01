@@ -838,7 +838,7 @@ def build_stock_pdf(rows, lang, show_buy=False, balances=None):
     align = TA_LEFT if ru else TA_RIGHT
     size = 10
 
-    title = "Баланс и остатки" if ru else "יתרות ומלאי"
+    title = "Баланс и остатки" if ru else "הכנסות ומלאי"
     headers = ["№", "Наименование", "Кол-во", "Цена продажи"] if ru else ["#", "שם מוצר", "כמות", "מחיר מכירה"]
     if show_buy:
         headers.append("Цена закупки" if ru else "מחיר קנייה")
@@ -902,11 +902,9 @@ def build_stock_pdf(rows, lang, show_buy=False, balances=None):
     # верхний блок: балансы и стоимость товара на складе
     info_rows = []
     if balances is not None:
-        info_rows.append(("Баланс: наличные (касса)" if ru else "יתרה: מזומן (קופה)", money(balances["cash"])))
-        info_rows.append(("Баланс: Bybit" if ru else "יתרה: Bybit", money(balances["bybit"])))
+        info_rows.append(("Баланс: наличные (касса)" if ru else "הכנסה: מזומן (קופה)", money(balances["cash"])))
+        info_rows.append(("Баланс: Bybit" if ru else "הכנסה: Bybit", money(balances["bybit"])))
     info_rows.append(("Товар на складе (по цене продажи)" if ru else "מלאי במחיר מכירה", money(sell_value)))
-    if show_buy:
-        info_rows.append(("Товар на складе (по цене закупки)" if ru else "מלאי במחיר קנייה", money(buy_value)))
     info = [[fix(label), value] for label, value in info_rows]
     info_widths = [125 * mm, 55 * mm]  # та же ширина, что у таблицы остатков (180 мм)
     label_col, value_col = 0, 1
